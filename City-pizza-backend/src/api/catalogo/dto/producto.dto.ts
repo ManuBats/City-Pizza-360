@@ -1,14 +1,43 @@
+import { Type } from 'class-transformer';
 import {
+  ArrayUnique,
+  IsArray,
   IsBoolean,
+  IsInt,
   IsNumber,
+  IsObject,
   IsOptional,
   IsPositive,
   IsString,
   MaxLength,
   MinLength,
+  ValidateIf,
+  ValidateNested,
 } from 'class-validator';
 
-export class CreateProductoDto {
+export class InsumoRecetaDto {
+  @IsInt()
+  @IsPositive()
+  insumoId!: number;
+
+  @IsNumber()
+  @IsPositive()
+  cantidad!: number;
+}
+
+class ProductoConRecetaDto {
+  @ValidateIf((_, valor) => valor !== undefined)
+  @IsArray()
+  @IsObject({ each: true })
+  @ArrayUnique((fila: InsumoRecetaDto | null) => fila?.insumoId, {
+    message: 'Cada insumo puede aparecer una sola vez en la receta',
+  })
+  @ValidateNested({ each: true })
+  @Type(() => InsumoRecetaDto)
+  receta?: InsumoRecetaDto[];
+}
+
+export class CreateProductoDto extends ProductoConRecetaDto {
   @IsString()
   @MinLength(2)
   @MaxLength(80)
@@ -37,7 +66,7 @@ export class CreateProductoDto {
   precioFamiliar!: number;
 }
 
-export class UpdateProductoDto {
+export class UpdateProductoDto extends ProductoConRecetaDto {
   @IsOptional()
   @IsString()
   @MinLength(2)

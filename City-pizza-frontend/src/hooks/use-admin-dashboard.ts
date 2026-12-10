@@ -14,8 +14,20 @@ import { InventarioService, ReportesService } from "@/services/operacion.service
 import { usePizzas } from "@/hooks/use-pizzas";
 import { getErrorMessage } from "@/services/api";
 import type { EstadoPedido } from "@/types/pedido";
-import type { TabAdmin } from "@/types/admin";
+import type { RecetaFormulario, TabAdmin } from "@/types/admin";
 import type { Producto } from "@/lib/pizzas";
+
+function cantidadesValidas(receta: RecetaFormulario) {
+  return Object.values(receta).every((valor) => Number.isFinite(Number(valor)) && Number(valor) > 0);
+}
+
+function serializarReceta(receta: RecetaFormulario) {
+  if (!cantidadesValidas(receta)) throw new Error("Indica una cantidad mayor que cero para cada insumo.");
+  return Object.entries(receta).map(([id, cantidad]) => ({
+    insumoId: Number(id),
+    cantidad: Number(cantidad),
+  }));
+}
 
 const ETIQUETA: Record<EstadoPedido, string> = {
   Recibido: "Recibido",
@@ -61,7 +73,9 @@ export function useAdminDashboard() {
   const [prodFamiliar, setProdFamiliar] = useState(32);
   const [prodImagen, setProdImagen] = useState<File | null>(null);
   const [prodEditImagen, setProdEditImagen] = useState<File | null>(null);
-  const [precioEdit, setPrecioEdit] = useState<{
+  const [prodReceta, setProdReceta] = useState<RecetaFormulario>({});
+  const [recetaEdit, setRecetaEdit] = useState<RecetaFormulario | null>(null);
+  const [edicionProducto, setEdicionProducto] = useState<{
     id: number;
     nombre: string;
     personal: number;
@@ -96,6 +110,14 @@ export function useAdminDashboard() {
     queryKey: ["inventario"],
     queryFn: () => InventarioService.list(),
   });
+  const recetaQ = useQuery({
+    queryKey: ["receta-producto", edicionProducto?.id],
+    queryFn: () => CatalogoService.receta(edicionProducto!.id),
+    enabled: edicionProducto !== null,
+  });
+  const recetaProducto = recetaEdit ?? Object.fromEntries(
+    (recetaQ.data ?? []).map(({ insumoId, cantidad }) => [insumoId, String(cantidad)]),
+  );
 
   const recargar = (key: string[]) => queryClient.invalidateQueries({ queryKey: key });
   const recargarPromos = () => Promise.all([
@@ -143,21 +165,27 @@ export function useAdminDashboard() {
     onError: (e) => err(e, "No se pudo actualizar."),
   });
 
-  const guardarPrecios = useMutation({
-    mutationFn: () => {
-      if (!precioEdit) throw new Error("Sin producto seleccionado");
-      return CatalogoService.actualizar(precioEdit.id, {
-        precioPersonal: precioEdit.personal,
-        precioMediana: precioEdit.mediana,
-        precioFamiliar: precioEdit.familiar,
+  const guardarProducto = useMutation({
+    mutationFn: async () => {
+      if (!edicionProducto) throw new Error("Sin producto seleccionado");
+      const { id, personal, mediana, familiar } = edicionProducto;
+      await CatalogoService.actualizar(id, {
+        precioPersonal: personal,
+        precioMediana: mediana,
+        precioFamiliar: familiar,
+        ...(recetaEdit !== null && { receta: serializarReceta(recetaEdit) }),
       });
+      return id;
     },
-    onSuccess: () => {
-      setPrecioEdit(null);
-      toast.success("Precios actualizados");
+    onSuccess: (id) => {
+      setEdicionProducto(null);
+      setRecetaEdit(null);
+      setProdEditImagen(null);
+      toast.success("Producto actualizado");
+      void queryClient.invalidateQueries({ queryKey: ["receta-producto", id] });
       void recargar(["pizzas"]);
     },
-    onError: (e) => err(e, "No se pudieron actualizar los precios."),
+    onError: (e) => err(e, "No se pudo actualizar el producto."),
   });
 
   const crearPromo = useMutation({
@@ -206,14 +234,23 @@ export function useAdminDashboard() {
         precioPersonal: prodPersonal,
         precioMediana: prodMediana,
         precioFamiliar: prodFamiliar,
+        receta: serializarReceta(prodReceta),
       });
-      if (prodImagen) await CatalogoService.subirImagen(p.id, prodImagen);
-      return p;
+      if (prodImagen) {
+        try {
+          await CatalogoService.subirImagen(p.id, prodImagen);
+        } catch {
+          return { imagenPendiente: true };
+        }
+      }
+      return { imagenPendiente: false };
     },
-    onSuccess: () => {
+    onSuccess: ({ imagenPendiente }) => {
       setProdNombre("");
       setProdImagen(null);
-      toast.success("Producto creado");
+      setProdReceta({});
+      if (imagenPendiente) toast.warning("Producto creado. Puedes subir la imagen desde su editor.");
+      else toast.success("Producto creado");
       void recargar(["pizzas"]);
     },
     onError: (e) => err(e, "No se pudo crear el producto."),
@@ -263,9 +300,9 @@ export function useAdminDashboard() {
 
   const guardarImagenProducto = useMutation({
     mutationFn: async () => {
-      if (!precioEdit || !prodEditImagen)
+      if (!edicionProducto || !prodEditImagen)
         throw new Error("Sin producto o imagen seleccionada");
-      return CatalogoService.subirImagen(precioEdit.id, prodEditImagen);
+      return CatalogoService.subirImagen(edicionProducto.id, prodEditImagen);
     },
     onSuccess: () => {
       setProdEditImagen(null);
@@ -341,21 +378,32 @@ export function useAdminDashboard() {
     crearProducto: () => crearProducto.mutate(), creandoProducto: crearProducto.isPending,
     prodNombre, setProdNombre, prodTipo, setProdTipo, prodCategoria, setProdCategoria,
     prodPersonal, setProdPersonal, prodMediana, setProdMediana, prodFamiliar, setProdFamiliar,
-    prodImagen, setProdImagen,
-    precioEdit,
-    abrirEditorPrecios: (prod: Producto) =>
-      setPrecioEdit({
+    prodImagen, setProdImagen, prodReceta, setProdReceta,
+    prodRecetaValida: cantidadesValidas(prodReceta),
+    recetaProducto, setRecetaEdit,
+    recetaEditValida: cantidadesValidas(recetaProducto),
+    cargandoReceta: recetaQ.isFetching,
+    errorReceta: recetaQ.isError,
+    edicionProducto,
+    abrirEditorProducto: (prod: Producto) => {
+      setRecetaEdit(null);
+      setProdEditImagen(null);
+      setEdicionProducto({
         id: prod.id,
         nombre: prod.nombre,
         personal: prod.precioPersonal,
         mediana: prod.precioMediana,
         familiar: prod.precioFamiliar,
-      }),
-    cerrarEditorPrecios: () => setPrecioEdit(null),
+      });
+    },
+    cerrarEditorProducto: () => {
+      setEdicionProducto(null);
+      setRecetaEdit(null);
+    },
     cambiarPrecio: (campo: "personal" | "mediana" | "familiar", valor: number) =>
-      setPrecioEdit((prev) => (prev ? { ...prev, [campo]: valor } : prev)),
-    guardarPrecios: () => guardarPrecios.mutate(),
-    guardandoPrecios: guardarPrecios.isPending,
+      setEdicionProducto((prev) => (prev ? { ...prev, [campo]: valor } : prev)),
+    guardarProducto: () => guardarProducto.mutate(),
+    guardandoProducto: guardarProducto.isPending,
     prodEditImagen, setProdEditImagen,
     guardarImagenProducto: () => guardarImagenProducto.mutate(),
     guardandoImagenProducto: guardarImagenProducto.isPending,
@@ -377,6 +425,9 @@ export function useAdminDashboard() {
     promoImagen, setPromoImagen,
     crearPromo: () => crearPromo.mutate(), creandoPromo: crearPromo.isPending,
     inventario, cargandoInventario: inventarioQ.isLoading, alertas,
+    estadoInventario: inventarioQ.isLoading
+      ? "Cargando insumos…"
+      : inventarioQ.isError ? "No se pudo cargar el inventario." : null,
     ajustar: (id: number, delta: number) => ajustar.mutate({ id, delta }),
     insNombre, setInsNombre, insStock, setInsStock, insMinimo, setInsMinimo,
     insUnidad, setInsUnidad,

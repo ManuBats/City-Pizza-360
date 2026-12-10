@@ -43,3 +43,4 @@ export type PromoVista = {
 };
 
 export type TabAdmin = "pedidos" | "reportes" | "catalogo" | "inventario";
+export type RecetaFormulario = Record<number, string>;

@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { Bike, ChefHat, Check, Package, Pencil, Plus, Tag, Trash2, Upload, Users, X } from "lucide-react";
 import { SiteHeader } from "@/components/layout/SiteHeader";
 import { ReportesPanel } from "@/components/admin/ReportesPanel";
+import { EditorReceta } from "@/components/admin/EditorReceta";
 import { Campo } from "@/components/ui/Campo";
 import { DeleteConfirmDialog } from "@/components/ui/DeleteConfirmDialog";
 import { ErrorBanner } from "@/components/ui/ErrorBanner";
@@ -29,9 +30,11 @@ function AdminDashboard() {
     prodNombre, setProdNombre, prodTipo, setProdTipo, prodCategoria, setProdCategoria,
     prodPersonal, setProdPersonal, prodMediana, setProdMediana, prodFamiliar, setProdFamiliar,
     prodImagen, setProdImagen,
+    prodReceta, setProdReceta, prodRecetaValida,
+    recetaProducto, setRecetaEdit, recetaEditValida, cargandoReceta, errorReceta,
     prodEditImagen, setProdEditImagen,
-    precioEdit, abrirEditorPrecios, cerrarEditorPrecios, cambiarPrecio,
-    guardarPrecios, guardandoPrecios,
+    edicionProducto, abrirEditorProducto, cerrarEditorProducto, cambiarPrecio,
+    guardarProducto, guardandoProducto,
     guardarImagenProducto, guardandoImagenProducto,
     precioEditPromo, setPrecioEditPromo,
     abrirEditorPrecioPromo, cerrarEditorPrecioPromo, cambiarPrecioPromo,
@@ -42,7 +45,7 @@ function AdminDashboard() {
     promoImagen, setPromoImagen,
     promoPrecio, setPromoPrecio, promoHoras, setPromoHoras, subirImagenPromo, subiendoImagenPromo,
     crearPromo, creandoPromo,
-    inventario, alertas,
+    inventario, alertas, estadoInventario,
     ajustar,
     insNombre, setInsNombre, insStock, setInsStock, insMinimo, setInsMinimo,
     insUnidad, setInsUnidad, crearInsumo, creandoInsumo,
@@ -227,9 +230,16 @@ function AdminDashboard() {
                     </label>
                   </Campo>
                 </div>
+                <EditorReceta
+                  receta={prodReceta}
+                  inventario={inventario}
+                  cambiar={setProdReceta}
+                  estado={estadoInventario}
+                  deshabilitado={creandoProducto}
+                />
                 <button
                   onClick={crearProducto}
-                  disabled={creandoProducto}
+                  disabled={creandoProducto || !prodRecetaValida}
                   className="btn-tactile mt-2 flex w-full items-center justify-center gap-1.5 bg-primary text-sm text-white disabled:opacity-60"
                 >
                   <Plus className="h-4 w-4" /> Crear producto
@@ -254,9 +264,10 @@ function AdminDashboard() {
                         </p>
                       </div>
                       <button
-                        onClick={() => abrirEditorPrecios(prod)}
-                        className="grid h-9 w-9 place-items-center rounded-full text-primary hover:bg-primary/10"
-                        aria-label={`Editar precios de ${prod.nombre}`}
+                        onClick={() => abrirEditorProducto(prod)}
+                        disabled={guardandoProducto || guardandoImagenProducto}
+                        className="grid h-9 w-9 place-items-center rounded-full text-primary hover:bg-primary/10 disabled:opacity-60"
+                        aria-label={`Editar producto ${prod.nombre}`}
                       >
                         <Pencil className="h-4 w-4" />
                       </button>
@@ -269,29 +280,29 @@ function AdminDashboard() {
                       </button>
                     </div>
 
-                    {precioEdit && precioEdit.id === prod.id && (
+                    {edicionProducto && edicionProducto.id === prod.id && (
                       <div className="mt-3 rounded-xl bg-muted/60 p-3">
                         <p className="text-xs font-semibold text-muted-foreground">
-                          Nuevos precios para {prod.nombre}
+                          Editar {prod.nombre}
                         </p>
                         <div className="mt-2 grid grid-cols-3 gap-2">
                           <Campo titulo="Personal (S/)">
                             <input
-                              type="number" min={0.01} step={0.01} value={precioEdit.personal}
+                              type="number" min={0.01} step={0.01} value={edicionProducto.personal}
                               onChange={(e) => cambiarPrecio("personal", Number(e.target.value))}
                               className="w-full rounded-xl border border-input bg-background px-3 py-2 text-sm outline-none focus:border-primary"
                             />
                           </Campo>
                           <Campo titulo="Mediana (S/)">
                             <input
-                              type="number" min={0.01} step={0.01} value={precioEdit.mediana}
+                              type="number" min={0.01} step={0.01} value={edicionProducto.mediana}
                               onChange={(e) => cambiarPrecio("mediana", Number(e.target.value))}
                               className="w-full rounded-xl border border-input bg-background px-3 py-2 text-sm outline-none focus:border-primary"
                             />
                           </Campo>
                           <Campo titulo="Familiar (S/)">
                             <input
-                              type="number" min={0.01} step={0.01} value={precioEdit.familiar}
+                              type="number" min={0.01} step={0.01} value={edicionProducto.familiar}
                               onChange={(e) => cambiarPrecio("familiar", Number(e.target.value))}
                               className="w-full rounded-xl border border-input bg-background px-3 py-2 text-sm outline-none focus:border-primary"
                             />
@@ -311,28 +322,36 @@ function AdminDashboard() {
                             </label>
                           </Campo>
                         </div>
+                        <EditorReceta
+                          receta={recetaProducto}
+                          inventario={inventario}
+                          cambiar={setRecetaEdit}
+                          estado={errorReceta ? "No se pudo cargar la receta." : cargandoReceta ? "Cargando receta…" : estadoInventario}
+                          deshabilitado={guardandoProducto || cargandoReceta || errorReceta}
+                        />
                         <div className="mt-3 flex flex-wrap justify-end gap-2">
                           <button
                             onClick={() => {
                               setProdEditImagen(null);
-                              cerrarEditorPrecios();
+                              cerrarEditorProducto();
                             }}
-                            disabled={guardandoPrecios || guardandoImagenProducto}
+                            disabled={guardandoProducto || guardandoImagenProducto}
                             className="inline-flex min-h-9 items-center gap-1 rounded-xl px-3 text-sm font-semibold text-muted-foreground hover:bg-muted disabled:opacity-60"
                           >
                             <X className="h-4 w-4" /> Cancelar
                           </button>
                           <button
-                            onClick={guardarPrecios}
+                            onClick={guardarProducto}
                             disabled={
-                              guardandoPrecios ||
+                              guardandoProducto ||
                               guardandoImagenProducto ||
-                              !preciosValidos(precioEdit)
+                              !recetaEditValida ||
+                              !preciosValidos(edicionProducto)
                             }
                             className="inline-flex min-h-9 items-center gap-1 rounded-xl bg-primary px-4 text-sm font-semibold text-white hover:bg-primary/90 disabled:opacity-60"
                           >
                             <Check className="h-4 w-4" />
-                            {guardandoPrecios ? "Guardando…" : "Guardar precios"}
+                            {guardandoProducto ? "Guardando…" : "Guardar cambios"}
                           </button>
                           {prodEditImagen && (
                             <button

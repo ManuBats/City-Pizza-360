@@ -2,6 +2,8 @@ import { apiFetch } from "./api";
 import { getWorkerToken } from "@/lib/worker-token";
 import type { PizzaApi } from "@/types/pizza";
 
+export type InsumoReceta = { insumoId: number; cantidad: number };
+
 type PizzaRaw = Omit<
   PizzaApi,
   "precio" | "precioPersonal" | "precioMediana" | "precioFamiliar"
@@ -29,6 +31,10 @@ export const CatalogoService = {
     return data.map(normalizar);
   },
 
+  receta(id: number): Promise<InsumoReceta[]> {
+    return apiFetch<InsumoReceta[]>(`/pizzas/${id}/receta`);
+  },
+
   async setDisponibilidad(id: number, disponible: boolean): Promise<PizzaApi> {
     const data = await apiFetch<PizzaRaw>(`/pizzas/${id}/disponibilidad`, {
       method: "PATCH",
@@ -48,7 +54,7 @@ export const CatalogoService = {
         | "precioMediana"
         | "precioFamiliar"
       >
-    >,
+    > & { receta?: InsumoReceta[] },
   ): Promise<PizzaApi> {
     const data = await apiFetch<PizzaRaw>(`/pizzas/${id}`, {
       method: "PATCH",
@@ -64,6 +70,7 @@ export const CatalogoService = {
     precioPersonal: number;
     precioMediana: number;
     precioFamiliar: number;
+    receta?: InsumoReceta[];
   }): Promise<PizzaApi> {
     const data = await apiFetch<PizzaRaw>("/pizzas", {
       method: "POST",

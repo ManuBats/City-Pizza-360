@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { PedidosService } from "@/services/pedidos.service";
 import { CatalogoService } from "@/services/catalogo.service";
-import { PromocionesService, type PromocionApi } from "@/services/promociones.service";
+import { PromocionesService } from "@/services/promociones.service";
 import { usePizzas } from "@/hooks/use-pizzas";
 import { getErrorMessage } from "@/services/api";
 import type { EstadoPedido } from "@/types/pedido";

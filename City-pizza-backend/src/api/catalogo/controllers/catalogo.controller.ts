@@ -32,6 +32,13 @@ export class CatalogoController {
     return this.catalogo.findAll();
   }
 
+  @Get(':id/receta')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('Admin')
+  receta(@Param('id', ParseIntPipe) id: number) {
+    return this.catalogo.receta(id);
+  }
+
   @Post()
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('Admin')
