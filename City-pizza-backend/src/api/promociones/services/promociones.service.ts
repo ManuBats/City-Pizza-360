@@ -6,21 +6,29 @@ import {
 } from '@nestjs/common';
 import type { Prisma, TipoPromocion } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
-import { unlink, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
 import { PROMO_FLASH_MAX_HORAS } from '../../../constants/negocio.constants';
 import { serializarPromocion } from '../../../utils/serializar';
 import { PrismaService } from '../../../config/prisma/prisma.service';
+import { StorageService } from '../../../config/storage/storage.service';
 import { CreatePromocionDto, UpdatePromocionDto } from '../dto/promocion.dto';
 
 @Injectable()
 export class PromocionesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storage: StorageService,
+  ) {}
 
-  private async validarProducto(pizzaId?: number | null, tamano?: string | null) {
+  private async validarProducto(
+    pizzaId?: number | null,
+    tamano?: string | null,
+  ) {
     if (Boolean(pizzaId) !== Boolean(tamano))
       throw new BadRequestException('Selecciona un producto y un tamaño');
-    if (pizzaId && !(await this.prisma.pizza.findUnique({ where: { id: pizzaId } })))
+    if (
+      pizzaId &&
+      !(await this.prisma.pizza.findUnique({ where: { id: pizzaId } }))
+    )
       throw new BadRequestException('El producto de la promoción no existe');
   }
 
@@ -58,22 +66,24 @@ export class PromocionesService {
           ? 'webp'
           : null;
     if (!extension) throw new BadRequestException('Solo imágenes JPG/PNG/WebP');
-    const nombre = `promo-${randomUUID()}.${extension}`;
-    const carpeta = join(process.cwd(), 'uploads', 'productos');
-    const ruta = join(carpeta, nombre);
-    await writeFile(ruta, bytes, { flag: 'wx' });
+    const path = `promociones/promo-${randomUUID()}.${extension}`;
+    const contentType =
+      extension === 'jpg' ? 'image/jpeg' : `image/${extension}`;
+    const imagenUrl = await this.storage.subirImagenPublica(
+      path,
+      bytes,
+      contentType,
+    );
     try {
       const actualizada = await this.prisma.promocion.update({
         where: { id, imagenUrl: promo.imagenUrl },
-        data: { imagenUrl: `/uploads/productos/${nombre}` },
+        data: { imagenUrl },
       });
-      if (promo.imagenUrl?.startsWith('/uploads/productos/promo-'))
-        await unlink(join(carpeta, basename(promo.imagenUrl))).catch(
-          () => undefined,
-        );
+      if (promo.imagenUrl !== imagenUrl)
+        await this.storage.eliminarImagenPublica(promo.imagenUrl);
       return serializarPromocion(actualizada);
     } catch (error) {
-      await unlink(ruta).catch(() => undefined);
+      await this.storage.eliminarImagenPublica(imagenUrl);
       throw error;
     }
   }
@@ -130,7 +140,9 @@ export class PromocionesService {
       const pizzaId = dto.pizzaId === undefined ? promo.pizzaId : dto.pizzaId;
       const tamano = dto.tamano === undefined ? promo.tamano : dto.tamano;
       await this.validarProducto(pizzaId, tamano);
-      data.pizza = pizzaId ? { connect: { id: pizzaId } } : { disconnect: true };
+      data.pizza = pizzaId
+        ? { connect: { id: pizzaId } }
+        : { disconnect: true };
       data.tamano = tamano;
     }
     if (dto.pedidoOnline != null) data.pedidoOnline = dto.pedidoOnline;

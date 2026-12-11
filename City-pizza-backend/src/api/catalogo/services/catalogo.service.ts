@@ -7,11 +7,21 @@ import {
 import { Prisma } from '@prisma/client';
 import { serializarPizza } from '../../../utils/serializar';
 import { PrismaService } from '../../../config/prisma/prisma.service';
-import { CreateProductoDto, InsumoRecetaDto, UpdateProductoDto } from '../dto/producto.dto';
+import { StorageService } from '../../../config/storage/storage.service';
+import { randomUUID } from 'node:crypto';
+import { extname } from 'node:path';
+import {
+  CreateProductoDto,
+  InsumoRecetaDto,
+  UpdateProductoDto,
+} from '../dto/producto.dto';
 
 @Injectable()
 export class CatalogoService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storage: StorageService,
+  ) {}
 
   async findAll() {
     const pizzas = await this.prisma.pizza.findMany({
@@ -41,7 +51,9 @@ export class CatalogoService {
     const ids = receta.map(({ insumoId }) => insumoId);
     const existentes = await db.insumo.count({ where: { id: { in: ids } } });
     if (existentes !== ids.length)
-      throw new BadRequestException('La receta contiene insumos inexistentes o repetidos');
+      throw new BadRequestException(
+        'La receta contiene insumos inexistentes o repetidos',
+      );
   }
 
   async setDisponibilidad(id: number, disponible: boolean) {
@@ -68,7 +80,9 @@ export class CatalogoService {
         precioPersonal: dto.precioPersonal,
         precioMediana: dto.precioMediana,
         precioFamiliar: dto.precioFamiliar,
-        ...(dto.receta?.length && { insumos: { createMany: { data: dto.receta } } }),
+        ...(dto.receta?.length && {
+          insumos: { createMany: { data: dto.receta } },
+        }),
       },
     });
     return serializarPizza(creada);
@@ -92,35 +106,66 @@ export class CatalogoService {
     if (dto.destacada !== undefined) data.destacada = dto.destacada;
     const receta = dto.receta;
     if (receta === undefined)
-      return serializarPizza(await this.prisma.pizza.update({ where: { id }, data }));
+      return serializarPizza(
+        await this.prisma.pizza.update({ where: { id }, data }),
+      );
 
-    const actualizada = await this.prisma.$transaction(async (tx) => {
-      if (receta.length) await this.validarInsumos(receta, tx);
-      const producto = await tx.pizza.update({
-        where: { id },
-        data: { ...data, insumos: { deleteMany: {} } },
+    const actualizada = await this.prisma
+      .$transaction(
+        async (tx) => {
+          if (receta.length) await this.validarInsumos(receta, tx);
+          const producto = await tx.pizza.update({
+            where: { id },
+            data: { ...data, insumos: { deleteMany: {} } },
+          });
+          if (receta.length)
+            await tx.pizzaInsumo.createMany({
+              data: receta.map((fila) => ({ ...fila, pizzaId: id })),
+            });
+          return producto;
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      )
+      .catch((error: unknown) => {
+        if (
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2034'
+        )
+          throw new ConflictException(
+            'El producto se está editando. Vuelve a intentar.',
+          );
+        throw error;
       });
-      if (receta.length)
-        await tx.pizzaInsumo.createMany({
-          data: receta.map((fila) => ({ ...fila, pizzaId: id })),
-        });
-      return producto;
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).catch((error: unknown) => {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034')
-        throw new ConflictException('El producto se está editando. Vuelve a intentar.');
-      throw error;
-    });
     return serializarPizza(actualizada);
   }
 
-  async subirImagen(id: number, filename: string) {
+  async subirImagen(
+    id: number,
+    bytes: Buffer,
+    contentType: string,
+    originalName: string,
+  ) {
     const pizza = await this.prisma.pizza.findUnique({ where: { id } });
     if (!pizza) throw new NotFoundException('Producto no encontrado');
-    const conImagen = await this.prisma.pizza.update({
-      where: { id },
-      data: { imagenUrl: `/uploads/productos/${filename}` },
-    });
-    return serializarPizza(conImagen);
+    const extension = extname(originalName).toLowerCase();
+    const filename = `productos/pizza-${randomUUID()}${extension}`;
+    const imagenUrl = await this.storage.subirImagenPublica(
+      filename,
+      bytes,
+      contentType,
+    );
+    try {
+      const conImagen = await this.prisma.pizza.update({
+        where: { id },
+        data: { imagenUrl },
+      });
+      if (pizza.imagenUrl !== imagenUrl)
+        await this.storage.eliminarImagenPublica(pizza.imagenUrl);
+      return serializarPizza(conImagen);
+    } catch (error) {
+      await this.storage.eliminarImagenPublica(imagenUrl);
+      throw error;
+    }
   }
 
   /** Solo admin elimina; con historial de pedidos se bloquea (409). */

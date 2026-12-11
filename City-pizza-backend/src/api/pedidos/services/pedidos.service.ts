@@ -13,14 +13,13 @@ import {
   randomUUID,
   timingSafeEqual,
 } from 'node:crypto';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
 import { ConfigService } from '@nestjs/config';
 import type { JwtPayload } from '../../../middlewares/jwt-auth.guard';
 import { precioPorTamano, EXTRA_QUESO_PRECIO } from '../../../utils/precios';
 import { COSTO_DELIVERY } from '../../../constants/negocio.constants';
 import { serializarPedido } from '../../../utils/serializar';
 import { PrismaService } from '../../../config/prisma/prisma.service';
+import { StorageService } from '../../../config/storage/storage.service';
 import { CreatePedidoDto } from '../dto/pedido.dto';
 
 /** Máquina de estados: Recibido→Preparación→Listo→En Camino→Entregado. 400 si inválida. */
@@ -50,8 +49,6 @@ function tipoImagen(bytes: Buffer) {
     return 'image/webp';
   throw new BadRequestException('Solo imágenes JPG/PNG/WebP');
 }
-
-const privados = () => join(process.cwd(), 'uploads-private', 'comprobantes');
 
 export type RecetaInsumo = {
   insumoId: number;
@@ -106,6 +103,7 @@ export class PedidosService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    private readonly storage: StorageService,
   ) {}
 
   private tokenComprobante(id: number, codigo: string, celular: string) {
@@ -118,7 +116,9 @@ export class PedidosService {
   async crear(dto: CreatePedidoDto, actor?: JwtPayload, comprobante?: Buffer) {
     const tipoEntrega = dto.tipoEntrega ?? 'Delivery';
     if (tipoEntrega !== 'Mesa' && dto.metodoPago === 'Yape' && !comprobante)
-      throw new BadRequestException('Adjunta el comprobante de Yape para confirmar el pedido');
+      throw new BadRequestException(
+        'Adjunta el comprobante de Yape para confirmar el pedido',
+      );
     if (comprobante) tipoImagen(comprobante);
     if (
       tipoEntrega === 'Mesa' &&
@@ -135,7 +135,13 @@ export class PedidosService {
         JSON.stringify({
           ...contenido,
           actor: actor?.sub ?? null,
-          ...(comprobante ? { comprobante: createHash('sha256').update(comprobante).digest('hex') } : {}),
+          ...(comprobante
+            ? {
+                comprobante: createHash('sha256')
+                  .update(comprobante)
+                  .digest('hex'),
+              }
+            : {}),
         }),
       )
       .digest('hex');
@@ -167,8 +173,15 @@ export class PedidosService {
     // Se consultan ids únicos: un mismo pedido puede repetir la pizza en distintos tamaños.
     for (const item of dto.items) {
       if (item.promocionId != null) {
-        if (item.pizzaId != null || item.tamano != null || item.extraQueso || tipoEntrega === 'Mesa')
-          throw new BadRequestException('La promoción solo se puede pedir online como combo');
+        if (
+          item.pizzaId != null ||
+          item.tamano != null ||
+          item.extraQueso ||
+          tipoEntrega === 'Mesa'
+        )
+          throw new BadRequestException(
+            'La promoción solo se puede pedir online como combo',
+          );
       } else if (item.pizzaId == null || item.tamano == null) {
         throw new BadRequestException('Indica un producto y su tamaño');
       }
@@ -177,7 +190,9 @@ export class PedidosService {
       item.pizzaId == null ? [] : [{ ...item, pizzaId: item.pizzaId }],
     );
     const idsUnicos = [...new Set(itemsPizza.map((i) => i.pizzaId))];
-    const idsPromocion = dto.items.flatMap((i) => i.promocionId == null ? [] : [i.promocionId]);
+    const idsPromocion = dto.items.flatMap((i) =>
+      i.promocionId == null ? [] : [i.promocionId],
+    );
     const pizzas = await this.prisma.pizza.findMany({
       where: { id: { in: idsUnicos } },
       include: { insumos: { include: { insumo: true } } },
@@ -236,41 +251,69 @@ export class PedidosService {
     }
 
     const archivo = comprobante ? randomUUID() : undefined;
-    const ruta = archivo ? join(privados(), archivo) : undefined;
-    let escribiendoComprobante = false;
+    let referenciaComprobante: string | undefined;
     try {
       return await this.prisma.$transaction(async (tx) => {
         const ahora = new Date();
-        const ofertas = tipoEntrega === 'Mesa' ? [] : await tx.promocion.findMany({
-          where: {
-            activa: true,
-            inicio: { lte: ahora },
-            OR: [
-              { pizzaId: { in: idsUnicos } },
-              { id: { in: idsPromocion }, pedidoOnline: true },
-            ],
-            AND: [{ OR: [{ fin: null }, { fin: { gt: ahora } }] }],
-          },
-        });
+        const ofertas =
+          tipoEntrega === 'Mesa'
+            ? []
+            : await tx.promocion.findMany({
+                where: {
+                  activa: true,
+                  inicio: { lte: ahora },
+                  OR: [
+                    { pizzaId: { in: idsUnicos } },
+                    { id: { in: idsPromocion }, pedidoOnline: true },
+                  ],
+                  AND: [{ OR: [{ fin: null }, { fin: { gt: ahora } }] }],
+                },
+              });
         const lineas = dto.items.map((item) => {
           if (item.promocionId != null) {
-            const promocion = ofertas.find((oferta) => oferta.id === item.promocionId && oferta.pedidoOnline);
+            const promocion = ofertas.find(
+              (oferta) => oferta.id === item.promocionId && oferta.pedidoOnline,
+            );
             if (!promocion)
-              throw new ConflictException('La promoción ya no se puede pedir online. Quítala del carrito.');
-            return { item, precioUnit: Math.round(Number(promocion.precioPromo) * 100), promocion };
+              throw new ConflictException(
+                'La promoción ya no se puede pedir online. Quítala del carrito.',
+              );
+            return {
+              item,
+              precioUnit: Math.round(Number(promocion.precioPromo) * 100),
+              promocion,
+            };
           }
           const pizza = pizzas.find((p) => p.id === item.pizzaId)!;
-          const base = ofertas.reduce((precio, oferta) =>
-            oferta.pizzaId === item.pizzaId && oferta.tamano === item.tamano
-              ? Math.min(precio, Number(oferta.precioPromo)) : precio,
-          precioPorTamano(pizza, item.tamano!));
-          const precioUnit = Math.round(base * 100) + (item.extraQueso ? EXTRA_QUESO_PRECIO * 100 : 0);
+          const base = ofertas.reduce(
+            (precio, oferta) =>
+              oferta.pizzaId === item.pizzaId && oferta.tamano === item.tamano
+                ? Math.min(precio, Number(oferta.precioPromo))
+                : precio,
+            precioPorTamano(pizza, item.tamano!),
+          );
+          const precioUnit =
+            Math.round(base * 100) +
+            (item.extraQueso ? EXTRA_QUESO_PRECIO * 100 : 0);
           return { item, precioUnit };
         });
-        const subtotal = lineas.reduce((acc, { item, precioUnit }) => acc + precioUnit * item.cantidad, 0);
-        const total = (subtotal + (tipoEntrega === 'Delivery' && subtotal > 0 ? COSTO_DELIVERY * 100 : 0)) / 100;
-        if (totalEsperado != null && Math.round(totalEsperado * 100) !== Math.round(total * 100))
-          throw new ConflictException('El precio cambió. Revisa el total actualizado y vuelve a confirmar.');
+        const subtotal = lineas.reduce(
+          (acc, { item, precioUnit }) => acc + precioUnit * item.cantidad,
+          0,
+        );
+        const total =
+          (subtotal +
+            (tipoEntrega === 'Delivery' && subtotal > 0
+              ? COSTO_DELIVERY * 100
+              : 0)) /
+          100;
+        if (
+          totalEsperado != null &&
+          Math.round(totalEsperado * 100) !== Math.round(total * 100)
+        )
+          throw new ConflictException(
+            'El precio cambió. Revisa el total actualizado y vuelve a confirmar.',
+          );
         const pedido = await tx.pedido.create({
           data: {
             codigo,
@@ -314,19 +357,26 @@ export class PedidosService {
             },
           });
         }
+        if (archivo && comprobante) {
+          referenciaComprobante = await this.storage.guardarComprobante(
+            archivo,
+            comprobante,
+            tipoImagen(comprobante),
+          );
+          await tx.pedido.update({
+            where: { id: pedido.id },
+            data: { comprobanteUrl: referenciaComprobante },
+          });
+        }
         const creado = await tx.pedido.findUniqueOrThrow({
           where: { id: pedido.id },
           include: { detalles: { include: { pizza: true } } },
         });
-        if (ruta && comprobante) {
-          await mkdir(privados(), { recursive: true });
-          escribiendoComprobante = true;
-          await writeFile(ruta, comprobante, { flag: 'wx' });
-        }
         return serializarPedido(creado);
       });
     } catch (error) {
-      if (ruta && escribiendoComprobante) await unlink(ruta).catch(() => undefined);
+      if (referenciaComprobante)
+        await this.storage.eliminarComprobante(referenciaComprobante);
       if (
         claveSolicitud &&
         error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -504,11 +554,13 @@ export class PedidosService {
       throw new BadRequestException('Este pedido no admite comprobante');
     tipoImagen(bytes);
     const filename = randomUUID();
-    await mkdir(privados(), { recursive: true });
-    const path = join(privados(), filename);
+    const referencia = await this.storage.guardarComprobante(
+      filename,
+      bytes,
+      tipoImagen(bytes),
+    );
     let conComprobante;
     try {
-      await writeFile(path, bytes, { flag: 'wx' });
       conComprobante = await this.prisma.pedido.update({
         where: {
           id,
@@ -516,37 +568,26 @@ export class PedidosService {
           estadoPago: pedido.estadoPago,
           comprobanteUrl: pedido.comprobanteUrl,
         },
-        data: { comprobanteUrl: filename, estadoPago: 'Pendiente' },
+        data: { comprobanteUrl: referencia, estadoPago: 'Pendiente' },
       });
     } catch (error) {
-      await unlink(path).catch(() => undefined);
+      await this.storage.eliminarComprobante(referencia);
       throw error;
     }
     if (pedido.comprobanteUrl)
-      await unlink(this.rutaComprobante(pedido.comprobanteUrl)).catch(
-        () => undefined,
-      );
+      await this.storage.eliminarComprobante(pedido.comprobanteUrl);
     return serializarPedido(conComprobante);
-  }
-
-  private rutaComprobante(referencia: string) {
-    return join(
-      referencia.startsWith('/uploads/comprobantes/')
-        ? join(process.cwd(), 'uploads', 'comprobantes')
-        : privados(),
-      basename(referencia),
-    );
   }
 
   async leerComprobante(id: number) {
     const pedido = await this.prisma.pedido.findUnique({ where: { id } });
     if (!pedido?.comprobanteUrl)
       throw new NotFoundException('Comprobante no encontrado');
-    const bytes = await readFile(
-      this.rutaComprobante(pedido.comprobanteUrl),
-    ).catch(() => {
-      throw new NotFoundException('Comprobante no encontrado');
-    });
+    const bytes = await this.storage
+      .leerComprobante(pedido.comprobanteUrl)
+      .catch(() => {
+        throw new NotFoundException('Comprobante no encontrado');
+      });
     return { bytes, tipo: tipoImagen(bytes) };
   }
 

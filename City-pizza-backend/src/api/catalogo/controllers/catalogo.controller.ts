@@ -13,8 +13,7 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { extname } from 'path';
+import { memoryStorage } from 'multer';
 import { PRODUCTO_IMG_MAX_BYTES } from '../../../constants/negocio.constants';
 import { JwtAuthGuard } from '../../../middlewares/jwt-auth.guard';
 import { Roles } from '../../../middlewares/roles.decorator';
@@ -61,13 +60,7 @@ export class CatalogoController {
   @Roles('Admin')
   @UseInterceptors(
     FileInterceptor('imagen', {
-      storage: diskStorage({
-        destination: './uploads/productos',
-        filename: (_req, file, cb) => {
-          const name = `pizza-${Date.now()}-${Math.round(Math.random() * 1e6)}${extname(file.originalname)}`;
-          cb(null, name);
-        },
-      }),
+      storage: memoryStorage(),
       limits: { fileSize: PRODUCTO_IMG_MAX_BYTES },
       fileFilter: (_req, file, cb) => {
         if (/^image\/(jpe?g|png|webp)$/.test(file.mimetype)) cb(null, true);
@@ -80,7 +73,12 @@ export class CatalogoController {
     @UploadedFile() file?: Express.Multer.File,
   ) {
     if (!file) throw new BadRequestException('Falta la imagen del producto');
-    return this.catalogo.subirImagen(id, file.filename);
+    return this.catalogo.subirImagen(
+      id,
+      file.buffer,
+      file.mimetype,
+      file.originalname,
+    );
   }
 
   @Patch(':id/disponibilidad')

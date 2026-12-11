@@ -12,10 +12,12 @@ import { PrismaModule } from './config/prisma/prisma.module';
 import { PromocionesModule } from './api/promociones/promociones.module';
 import { ReportesModule } from './api/reportes/reportes.module';
 import { TrabajadoresModule } from './api/trabajadores/trabajadores.module';
+import { StorageModule } from './config/storage/storage.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
+    StorageModule,
     PrismaModule,
     MiddlewaresModule,
     AuthModule,
